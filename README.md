@@ -16,7 +16,7 @@ sudo eopkg install -y amv-converter
 ### Via le paquet direct
 
 ```bash
-sudo eopkg install -y https://github.com/Julien684/amv-converter/releases/download/v0.2.0/amv-converter-0.2.0-4-1-x86_64.eopkg
+sudo eopkg install -y https://github.com/Julien684/amv-converter/releases/download/v0.3.0/amv-converter-0.3.0-5-1-x86_64.eopkg
 ```
 
 ## Prérequis
@@ -26,9 +26,9 @@ sudo eopkg install -y https://github.com/Julien684/amv-converter/releases/downlo
 
 ## Utilisation
 
-Lancez `amv-converter` (menu d'applications ou terminal). Ajoutez des fichiers ou un dossier — ou passez-les directement en argument — réglez la qualité, la résolution et l'accélération, puis cliquez « Convertir tout ».
+Lancez `amv-converter` (menu d'applications ou terminal). Ajoutez des fichiers ou un dossier — ou passez-les directement en argument — réglez la qualité, la résolution et l'accélération, choisissez éventuellement un répertoire de destination (champ « Destination » ou bouton « Parcourir… » ; vide = à côté des fichiers sources), puis cliquez « Convertir tout ».
 
-Pendant la conversion, la barre de progression indique l'avancement du fichier en cours et la ligne du dessous affiche le temps écoulé et le temps restant. Le bouton « Arrêter » interrompt réellement le ffmpeg en cours.
+Pendant la conversion, la barre de progression et le temps restant couvrent **tout le lot** (pas seulement le fichier en cours) : le pourcentage ne repart pas de zéro d'un fichier à l'autre. Le bouton « Arrêter » interrompt réellement le ffmpeg en cours.
 
 L'audio français est sélectionné automatiquement s'il est présent dans la source. Une vidéo sans piste audio est convertie avec une piste silencieuse (le format AMV exige deux flux).
 
@@ -56,9 +56,10 @@ Pratique pour des scripts ou des tests ; l'interface n'est pas lancée.
 
 ```bash
 amv-converter --batch --gpu cpu --quality 2 --size 160x120 *.mkv
+amv-converter --batch --dest ~/videos-amv *.mkv   # fichiers convertis dans ~/videos-amv (~ expandé)
 ```
 
-Sortie lisible par machine : `ACCEL`, `FILE`, `AUDIO`, `PROGRESS pct=… elapsed=… remaining=…`, `OK`/`FAIL`, `DONE ok=… fail=…`. Code de sortie 0 si tout réussit, 1 si un fichier échoue, 2 sur option invalide.
+Sortie lisible par machine : `ACCEL`, `DEST` (si `--dest`), `FILE`, `AUDIO`, `PROGRESS pct=… elapsed=… remaining=…`, `OK`/`FAIL`, `DONE ok=… fail=…`. La progression couvre tout le lot. Code de sortie 0 si tout réussit, 1 si un fichier échoue, 2 sur option invalide (dont une destination inexistante).
 
 ## Format AMV
 
@@ -79,7 +80,7 @@ bash tests/nonregression.sh       # tests de non-régression (ffmpeg requis)
 BIN=/usr/bin/amv-converter bash tests/nonregression.sh   # paquet installé
 ```
 
-Les tests de non-régression couvrent la progression (au moins deux mesures, croissantes, temps restant décroissant), la conformité de la sortie AMV, la sélection de la piste française, le nommage unique, la résolution demandée, la source sans audio, le repli GPU → CPU, les entrées invalides et le démarrage de l'interface en mode `offscreen`.
+Les tests de non-régression couvrent la progression (au moins deux mesures, croissantes, temps restant décroissant), la conformité de la sortie AMV, la sélection de la piste française, le nommage unique, la résolution demandée, la source sans audio, le repli GPU → CPU, les entrées invalides, le démarrage de l'interface en mode `offscreen`, le répertoire de destination (`--dest`, unicité, rejet d'une destination inexistante) et la progression sur tout un lot (pourcentage monotone d'un fichier à l'autre).
 
 ## Dépendances runtime
 

@@ -125,6 +125,28 @@ if command -v timeout >/dev/null; then
   else ko "sortie prématurée (code $R)"; cat "$WORK/gui.err"; fi
 fi
 
+echo "== 10. répertoire de destination =="
+DEST="$WORK/dest"; mkdir -p "$DEST"
+OUT4=$("$BIN" --batch --gpu cpu --dest "$DEST" "$WORK/deux_audios.mp4" 2>&1); echo "$OUT4" | sed 's/^/     /'
+has "^DEST $DEST" <<<"$OUT4" && ok "--dest annoncé" || ko "ligne DEST absente"
+[ -f "$DEST/deux_audios_amv.amv" ] && ok "fichier écrit dans la destination" || ko "fichier absent de la destination"
+[ ! -f "$WORK/deux_audios_amv_3.amv" ] && ok "rien de nouveau près des sources" || ko "fichier écrit près des sources"
+# unicité respectée dans la destination aussi
+"$BIN" --batch --gpu cpu --dest "$DEST" "$WORK/deux_audios.mp4" >/dev/null 2>&1
+[ -f "$DEST/deux_audios_amv_2.amv" ] && ok "nommage unique dans la destination (_2.amv)" || ko "pas de _2.amv dans la destination"
+# destination inexistante → rejeté
+"$BIN" --batch --dest "$WORK/absent" "$WORK/muet.mp4" >/dev/null 2>&1
+[ $? -eq 2 ] && ok "destination inexistante rejetée (code 2)" || ko "destination inexistante acceptée"
+
+echo "== 11. progression sur tout le lot (2 fichiers) =="
+OUT5=$("$BIN" --batch --gpu cpu "$WORK/deux_audios.mp4" "$WORK/muet.mp4" 2>&1)
+PCTS5=$(echo "$OUT5" | sed -n 's/^PROGRESS pct=\([0-9-]*\).*/\1/p')
+MONO5=$(echo "$PCTS5" | awk 'NR>1 && $1<prev{bad=1} {prev=$1} END{print bad?"no":"yes"}')
+[ "$MONO5" = yes ] && ok "pourcentage monotone d'un fichier à l'autre" || ko "pourcentage non monotone: $(echo $PCTS5 | tr '\n' ' ')"
+LAST5=$(echo "$PCTS5" | tail -1)
+[ "$LAST5" = "100" ] && ok "fin de lot à 100 %" || ko "fin de lot à $LAST5 %"
+has "^DONE ok=2 fail=0" <<<"$OUT5" && ok "les 2 fichiers convertis" || ko "bilan du lot incorrect"
+
 echo
 if [ "$FAILS" -eq 0 ]; then echo "TOUS LES TESTS PASSENT"; exit 0; fi
 echo "$FAILS test(s) en échec"; exit 1

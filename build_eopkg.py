@@ -29,8 +29,8 @@ SRC_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
 OUT_DIR = Path(sys.argv[2]) if len(sys.argv) > 2 else SRC_DIR
 
 PACKAGE_NAME   = "amv-converter"
-VERSION        = "0.2.0"
-RELEASE        = 4
+VERSION        = "0.3.0"
+RELEASE        = 5
 DIST_RELEASE   = 1
 ARCH           = "x86_64"
 DIST_NAME      = "Solus"
@@ -73,10 +73,11 @@ _FR_DESCRIPTION = """amv-converter est un petit convertisseur graphique (Qt6) qu
 transforme des vidéos au format AMV pour les petits lecteurs MP3/vidéo
 bon marché (160x120, 128x96, 176x144, 160x128). L'application est
 orientée par lots : on ajoute des fichiers ou un dossier entier, on
-choisit la qualite et la resolution, puis tout est converti a la suite
-avec une barre de progression et le temps restant. Le decodage peut etre
-confie au GPU (VAAPI, NVDEC, QSV) avec repli automatique sur le CPU ;
-l'encodeur AMV reste sur le CPU, faute d'encodeur materiel. L'audio
+choisit la qualite et la resolution, le repertoire de destination des
+fichiers convertis, puis tout est converti a la suite avec une barre de
+progression et le temps restant calcules sur tout le lot. Le decodage
+peut etre confie au GPU (VAAPI, NVDEC, QSV) avec repli automatique sur le
+CPU ; l'encodeur AMV reste sur le CPU, faute d'encodeur materiel. L'audio
 francais est selectionne automatiquement s'il est present dans la source.
 Le format AMV est un hybride RIFF/AMV/AVI que ffmpeg encode nativement
 (codecs amv + adpcm_ima_amv). Le letterbox automatique preserve le ratio
@@ -201,17 +202,24 @@ aspect ratio. Requires ffmpeg and ffprobe in the PATH.""")}</Description>
         <PartOf>{PART_OF}</PartOf>
         <License>GPL-3.0-or-later</License>
 {deps_xml}        <History>
-            <Update release="3">
+            <Update release="5">
                 <Date>{today}</Date>
                 <Version>{VERSION}</Version>
-                <Comment>{PACKAGE_NAME} {VERSION} : capture d'ecran ajoutee au README (embarquee dans la documentation du paquet)</Comment>
+                <Comment>{PACKAGE_NAME} {VERSION} : repertoire de destination des fichiers convertis (--dest / champ Destination), progression et temps restant sur tout le lot</Comment>
+                <Name>{PACKAGER_NAME}</Name>
+                <Email>{PACKAGER_EMAIL}</Email>
+            </Update>
+            <Update release="3">
+                <Date>{today}</Date>
+                <Version>0.2.0</Version>
+                <Comment>{PACKAGE_NAME} 0.2.0 : capture d'ecran ajoutee au README (embarquee dans la documentation du paquet)</Comment>
                 <Name>{PACKAGER_NAME}</Name>
                 <Email>{PACKAGER_EMAIL}</Email>
             </Update>
             <Update release="2">
                 <Date>{today}</Date>
-                <Version>{VERSION}</Version>
-                <Comment>{PACKAGE_NAME} {VERSION} : barre de progression et temps restant repares, option de decodage GPU (VAAPI/NVDEC/QSV) avec repli CPU, icone d'application</Comment>
+                <Version>0.2.0</Version>
+                <Comment>{PACKAGE_NAME} 0.2.0 : barre de progression et temps restant repares, option de decodage GPU (VAAPI/NVDEC/QSV) avec repli CPU, icone d'application</Comment>
                 <Name>{PACKAGER_NAME}</Name>
                 <Email>{PACKAGER_EMAIL}</Email>
             </Update>

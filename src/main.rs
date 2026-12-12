@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -15,10 +15,10 @@ use std::sync::{Arc, Mutex};
 
 use qtrs::prelude::*;
 use qtrs::{Application, MainWindow, VBoxLayout, HBoxLayout, Widget, Label, PushButton,
-           Slider, ComboBox, ListWidget, ProgressBar, Frame, Timer, FileDialog, ffi};
+           Slider, ComboBox, LineEdit, ListWidget, ProgressBar, Frame, Timer, FileDialog, ffi};
 use cxx::let_cxx_string;
 
-const VERSION: &str = "0.2.0";
+const VERSION: &str = "0.3.0";
 
 const VIDEO_EXTS: &[&str] = &["mkv","mp4","avi","mov","webm","m4v","wmv","flv","mpg","mpeg","ts","amv","3gp","vob","mk3d"];
 
@@ -160,18 +160,51 @@ pub fn parse_hms(s: &str) -> Option<f64> {
     if total.is_finite() && total >= 0.0 { Some(total) } else { None }
 }
 
-/// Pourcentage écoulé + temps restant. Durée inconnue ⇒ pas de pourcentage
-/// (barre indéterminée) plutôt qu'un faux 100 %.
-pub fn compute_progress(elapsed: f64, duration: f64) -> Progress {
-    if duration > 0.0 && duration.is_finite() {
-        let ratio = (elapsed / duration).clamp(0.0, 1.0);
-        Progress {
-            elapsed,
-            pct: Some((ratio * 100.0).round() as i32),
-            remaining: Some((duration - elapsed).max(0.0)),
-        }
+/// Horloge d'un lot : démarrage, seconde de média déjà verrouillée, seconde de
+/// média totale. Sert à calculer la progression de TOUT le lot, pas du seul
+/// fichier en cours.
+#[derive(Clone, Copy)]
+pub struct BatchClock {
+    pub start: std::time::Instant,
+    /// Secondes de média déjà traitées (fichiers terminés ou partiellement traités).
+    pub done_media: f64,
+    /// Secondes de média totales du lot ; `0.0` si au moins une durée est inconnue.
+    pub total_media: f64,
+}
+
+impl BatchClock {
+    /// Progression du lot avec `file_elapsed` secondes de média déjà converties
+    /// dans le fichier en cours.
+    pub fn progress(&self, file_elapsed: f64) -> Progress {
+        batch_progress(self.done_media, self.total_media,
+                       self.start.elapsed().as_secs_f64(), file_elapsed)
+    }
+}
+
+/// Pourcentage + temps restant de TOUT le lot (et non du seul fichier en cours).
+///
+/// - `elapsed` est le temps RÉEL écoulé depuis le début du lot (cumulé entre les
+///   fichiers, jamais remis à zéro) ;
+/// - le pourcentage couvre la somme des durées de toutes les vidéos ;
+/// - le temps restant estime la vitesse moyenne mesurée (seconde de média par
+///   seconde réelle) et l'applique au média restant du lot.
+///
+/// Durée totale inconnue ⇒ pas de pourcentage (barre indéterminée), mais le temps
+/// écoulé reste affiché.
+pub fn batch_progress(done_media: f64, total_media: f64, wall: f64, file_elapsed: f64) -> Progress {
+    let processed = (done_media + file_elapsed).max(0.0);
+    if total_media > 0.0 && total_media.is_finite() {
+        let ratio = (processed / total_media).clamp(0.0, 1.0);
+        // Vitesse moyenne du lot : seconde de média par seconde réelle.
+        let speed = if wall > 0.05 && processed > 0.0 { processed / wall } else { 0.0 };
+        let remaining = if speed > 0.0 {
+            Some(((total_media - processed).max(0.0)) / speed)
+        } else {
+            None
+        };
+        Progress { elapsed: wall, pct: Some((ratio * 100.0).round() as i32), remaining }
     } else {
-        Progress { elapsed, pct: None, remaining: None }
+        Progress { elapsed: wall, pct: None, remaining: None }
     }
 }
 
@@ -343,11 +376,28 @@ fn kill_pid(pid: u32) {
         .status();
 }
 
+/// Développe `~` et `~/…` avec le dossier personnel ; le reste est inchangé.
+pub fn expand_tilde(s: &str) -> String {
+    let home = match std::env::var_os("HOME") {
+        Some(h) => PathBuf::from(h),
+        None => return s.to_string(),
+    };
+    if s == "~" { return home.to_string_lossy().to_string(); }
+    match s.strip_prefix("~/") {
+        Some(rest) => home.join(rest).to_string_lossy().to_string(),
+        None => s.to_string(),
+    }
+}
+
 /// Nom de sortie libre : `<base>_amv.amv`, puis `_2`, `_3`…
-pub fn unique_output(input: &str) -> String {
+/// `dest` : répertoire de destination (sinon : répertoire du fichier source).
+pub fn unique_output(input: &str, dest: Option<&str>) -> String {
     let p = Path::new(input);
     let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "video".into());
-    let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| ".".into());
+    let dir = match dest {
+        Some(d) => PathBuf::from(d),
+        None => p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| ".".into()),
+    };
     let mut out = dir.join(format!("{stem}_amv.amv"));
     let mut n = 2;
     while out.exists() {
@@ -358,11 +408,16 @@ pub fn unique_output(input: &str) -> String {
 }
 
 /// Exécute ffmpeg pour un fichier. `note` indique un repli GPU → CPU.
-fn run_one(input: &str, out: &str, spec: &JobSpec, audio: Option<u32>, dur: f64,
-           ctx: &Ctx, tx: &Sender<Msg>) -> (bool, Option<String>) {
+/// Renvoie (succès, note, secondes de média traitées pour ce fichier) : ces
+/// dernières alimentent l'horloge du lot.
+fn run_one(input: &str, out: &str, spec: &JobSpec, audio: Option<u32>,
+           clock: &BatchClock, ctx: &Ctx, tx: &Sender<Msg>) -> (bool, Option<String>, f64) {
     let mut note: Option<String> = None;
     let mut accel = spec.accel;
     let mut attempt = 0;
+    // Seconde de média déjà mesurée pour ce fichier (plafond) : un repli CPU
+    // relance ffmpeg depuis 0, sans faire reculer la barre du lot.
+    let mut hi = 0.0f64;
 
     loop {
         attempt += 1;
@@ -380,7 +435,7 @@ fn run_one(input: &str, out: &str, spec: &JobSpec, audio: Option<u32>, dur: f64,
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(_) => { let _ = std::fs::remove_file(&log); return (false, note); }
+            Err(_) => { let _ = std::fs::remove_file(&log); return (false, note, hi); }
         };
         *ctx.pid.lock().unwrap() = Some(child.id());
 
@@ -392,7 +447,10 @@ fn run_one(input: &str, out: &str, spec: &JobSpec, audio: Option<u32>, dur: f64,
                     // un bloc `-progress` répète la même valeur sous 3 clés
                     if last == Some(elapsed) { continue; }
                     last = Some(elapsed);
-                    let _ = tx.send(Msg::Progress(compute_progress(elapsed, dur)));
+                    if elapsed > hi { hi = elapsed; }
+                    // Le temps écoulé du lot continue de tourner même pendant un
+                    // repli ; seul le pourcentage reste au plafond.
+                    let _ = tx.send(Msg::Progress(clock.progress(hi)));
                 }
             }
         }
@@ -404,12 +462,12 @@ fn run_one(input: &str, out: &str, spec: &JobSpec, audio: Option<u32>, dur: f64,
 
         if ctx.cancel.load(Ordering::Relaxed) {
             let _ = std::fs::remove_file(&log);
-            return (false, note);
+            return (false, note, hi);
         }
 
         if ok && good_size {
             let _ = std::fs::remove_file(&log);
-            return (true, note);
+            return (true, note, hi);
         }
 
         // Repli automatique : GPU indisponible/incompatible → on refait en CPU.
@@ -421,14 +479,22 @@ fn run_one(input: &str, out: &str, spec: &JobSpec, audio: Option<u32>, dur: f64,
         }
 
         let _ = std::fs::remove_file(&log);
-        return (false, note);
+        return (false, note, hi);
     }
 }
 
-pub fn convert_all(files: Vec<String>, spec: JobSpec, ctx: &Ctx, tx: &Sender<Msg>) -> (usize, usize, bool) {
+pub fn convert_all(files: Vec<String>, spec: JobSpec, dest: Option<&str>,
+                   ctx: &Ctx, tx: &Sender<Msg>) -> (usize, usize, bool) {
     let mut ok = 0usize;
     let mut fail = 0usize;
     let total = files.len();
+
+    // Horloge du lot : pourcentage et temps restant calculés sur TOUTES les
+    // vidéos, pas sur le seul fichier en cours.
+    let mut clock = BatchClock { start: std::time::Instant::now(), done_media: 0.0, total_media: 0.0 };
+    for f in &files {
+        if let Some(d) = probe_duration(f) { clock.total_media += d; }
+    }
 
     for (i, f) in files.iter().enumerate() {
         if ctx.cancel.load(Ordering::Relaxed) { break; }
@@ -436,11 +502,13 @@ pub fn convert_all(files: Vec<String>, spec: JobSpec, ctx: &Ctx, tx: &Sender<Msg
         let dur = probe_duration(f).unwrap_or(0.0);
         let audio = pick_audio_stream(f);
         let _ = tx.send(Msg::FileStarted { index: i + 1, total, name: disp, audio });
-        let out = unique_output(f);
-        let (success, note) = run_one(f, &out, &spec, audio, dur, ctx, tx);
+        let out = unique_output(f, dest);
+        let (success, note, _used) = run_one(f, &out, &spec, audio, &clock, ctx, tx);
+        clock.done_media += dur;
         if success {
             ok += 1;
-            let _ = tx.send(Msg::Progress(compute_progress(dur, dur)));
+            // Fin du fichier : done_media inclut déjà sa durée → 0 supplemental.
+            let _ = tx.send(Msg::Progress(clock.progress(0.0)));
             let _ = tx.send(Msg::FileDone { ok: true, out, note });
         } else {
             fail += 1;
@@ -459,12 +527,14 @@ pub fn convert_all(files: Vec<String>, spec: JobSpec, ctx: &Ctx, tx: &Sender<Msg
 struct BatchArgs {
     files: Vec<String>,
     spec: JobSpec,
+    dest: Option<String>,
 }
 
 fn parse_batch_args(argv: &[String]) -> Result<BatchArgs, String> {
     let available = detect_hwaccels();
     let mut spec = JobSpec { width: 160, height: 120, qv: 2, accel: resolve_auto(&available) };
     let mut files = Vec::new();
+    let mut dest: Option<String> = None;
     let mut it = argv.iter().skip_while(|a| a.as_str() != "--batch").skip(1).peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -489,11 +559,17 @@ fn parse_batch_args(argv: &[String]) -> Result<BatchArgs, String> {
                 let (w, h) = split_size(v)?;
                 spec.width = w; spec.height = h;
             }
+            "--dest" | "-o" => {
+                let v = it.next().ok_or("--dest attend une valeur")?;
+                let d = expand_tilde(v);
+                if !Path::new(&d).is_dir() { return Err(format!("répertoire de destination introuvable : {v}")); }
+                dest = Some(d);
+            }
             other if other.starts_with("--") => return Err(format!("option inconnue : {other}")),
             other => files.push(other.to_string()),
         }
     }
-    Ok(BatchArgs { files, spec })
+    Ok(BatchArgs { files, spec, dest })
 }
 
 pub fn split_size(s: &str) -> Result<(u32, u32), String> {
@@ -514,12 +590,14 @@ fn run_batch(argv: &[String]) -> i32 {
         return 2;
     }
     println!("ACCEL {}", args.spec.accel.label());
+    if let Some(ref d) = args.dest { println!("DEST {d}"); }
     let (tx, rx) = mpsc::channel::<Msg>();
     let ctx = Ctx { cancel: Arc::new(AtomicBool::new(false)), pid: Arc::new(Mutex::new(None)) };
     let spec = args.spec;
     let files = args.files.clone();
+    let dest = args.dest;
     let worker = std::thread::spawn(move || {
-        convert_all(files, spec, &ctx, &tx)
+        convert_all(files, spec, dest.as_deref(), &ctx, &tx)
     });
 
     let mut result = (0usize, 0usize, false);
@@ -676,7 +754,7 @@ fn main() {
     top_h.add(btn_clear);
     root.add(topbar);
 
-    // ---- options (2 lignes) ----
+    // ---- options (3 lignes) ----
     let optbar = Frame::new().parent(&central).build();
     let mut opt_v = VBoxLayout::with_parent(&optbar);
     let row1 = Widget::new().parent(&optbar).build();
@@ -713,6 +791,29 @@ fn main() {
     let lbl_audio = Label::new("     Audio : français si présent").parent(&row2).build();
     row2_h.add(lbl_accel); row2_h.add(combo_accel); row2_h.add(lbl_accel_hint); row2_h.add(lbl_audio);
     opt_v.add(row2);
+
+    let row3 = Widget::new().parent(&optbar).build();
+    let mut row3_h = HBoxLayout::with_parent(&row3);
+    let lbl_dest = Label::new("Destination :").parent(&row3).build();
+    let dest_edit = LineEdit::new("").parent(&row3).build();
+    dest_edit.set_object_name("dest");
+    let btn_dest = PushButton::new("Parcourir…").parent(&row3).on_clicked({
+        move || {
+            if let Some(dir) = FileDialog::select_directory(None, "Choisir la destination", "") {
+                unsafe {
+                    let_cxx_string!(n = "dest");
+                    let le = ffi::QWidget_findLineEdit(central_ptr, &n);
+                    if !le.is_null() {
+                        let_cxx_string!(t = dir.as_str());
+                        ffi::QLineEdit_setText(le, &t);
+                    }
+                }
+            }
+        }
+    }).build();
+    let lbl_dest_hint = Label::new("  (vide = à côté des fichiers sources)").parent(&row3).build();
+    row3_h.add(lbl_dest); row3_h.add(dest_edit); row3_h.add(btn_dest); row3_h.add(lbl_dest_hint);
+    opt_v.add(row3);
     root.add(optbar);
 
     // ---- file list ----
@@ -736,6 +837,23 @@ fn main() {
                 let _ = tx.send(Msg::Status("Ajoute au moins une vidéo.".into()));
                 return;
             }
+            // Champ destination (vide = à côté des fichiers sources). Validé
+            // avant de marquer « en cours » pour ne pas bloquer l'interface.
+            let dest_raw = unsafe {
+                let_cxx_string!(n = "dest");
+                let le = ffi::QWidget_findLineEdit(central_ptr, &n);
+                if le.is_null() { String::new() } else { ffi::QLineEdit_text(le) }
+            };
+            let dest = if dest_raw.trim().is_empty() {
+                None
+            } else {
+                let d = expand_tilde(dest_raw.trim());
+                if !Path::new(&d).is_dir() {
+                    let _ = tx.send(Msg::Status(format!("Répertoire de destination introuvable : {}", dest_raw.trim())));
+                    return;
+                }
+                Some(d)
+            };
             {
                 let mut r = running.lock().unwrap();
                 if *r { let _ = tx.send(Msg::Status("Conversion déjà en cours…".into())); return; }
@@ -767,7 +885,7 @@ fn main() {
             let pid2 = Arc::clone(&pid);
             std::thread::spawn(move || {
                 let ctx = Ctx { cancel: cancel2, pid: pid2 };
-                convert_all(snapshot, spec, &ctx, &tx2);
+                convert_all(snapshot, spec, dest.as_deref(), &ctx, &tx2);
             });
         }
     }).build();
@@ -967,18 +1085,19 @@ mod tests {
 
     #[test]
     fn progress_percent_and_remaining() {
-        let p = compute_progress(30.0, 120.0);
+        // sémantique par fichier, via l'horloge du lot (done_media = 0)
+        let p = batch_progress(0.0, 120.0, 30.0, 30.0);
         assert_eq!(p.pct, Some(25));
         assert_eq!(p.remaining, Some(90.0));
-        let p = compute_progress(120.0, 120.0);
+        let p = batch_progress(0.0, 120.0, 120.0, 120.0);
         assert_eq!(p.pct, Some(100));
         assert_eq!(p.remaining, Some(0.0));
         // dépassement (audio plus long que la vidéo) : borné à 100 %
-        let p = compute_progress(130.0, 120.0);
+        let p = batch_progress(0.0, 120.0, 130.0, 130.0);
         assert_eq!(p.pct, Some(100));
         assert_eq!(p.remaining, Some(0.0));
         // durée inconnue : pas de faux 100 %
-        let p = compute_progress(5.0, 0.0);
+        let p = batch_progress(0.0, 0.0, 5.0, 5.0);
         assert_eq!(p.pct, None);
         assert_eq!(p.remaining, None);
     }
@@ -1073,13 +1192,59 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let input = dir.join("film.mkv");
         std::fs::write(&input, b"x").unwrap();
-        let o1 = unique_output(input.to_str().unwrap());
+        let o1 = unique_output(input.to_str().unwrap(), None);
         assert!(o1.ends_with("film_amv.amv"));
         std::fs::write(&o1, b"x").unwrap();
-        let o2 = unique_output(input.to_str().unwrap());
+        let o2 = unique_output(input.to_str().unwrap(), None);
         assert!(o2.ends_with("film_amv_2.amv"));
         assert_ne!(o1, o2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn output_goes_to_destination_dir() {
+        let base = std::env::temp_dir().join(format!("amv-dest-{}", std::process::id()));
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let input = src.join("film.mkv");
+        std::fs::write(&input, b"x").unwrap();
+        let o1 = unique_output(input.to_str().unwrap(), Some(dst.to_str().unwrap()));
+        assert_eq!(Path::new(&o1).parent().unwrap(), dst.as_path());
+        assert!(o1.ends_with("film_amv.amv"));
+        // unicité respectée dans le répertoire de destination aussi
+        std::fs::write(&o1, b"x").unwrap();
+        let o2 = unique_output(input.to_str().unwrap(), Some(dst.to_str().unwrap()));
+        assert!(o2.ends_with("film_amv_2.amv"));
+        assert_ne!(o1, o2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tilde_expansion() {
+        assert_eq!(expand_tilde("/abs/path"), "/abs/path");
+        assert_eq!(expand_tilde("rel/path"), "rel/path");
+        if let Ok(home) = std::env::var("HOME") {
+            assert_eq!(expand_tilde("~"), home);
+            assert_eq!(expand_tilde("~/x"), format!("{home}/x"));
+        }
+    }
+
+    #[test]
+    fn batch_progress_covers_whole_batch() {
+        // 3 fichiers de 60 s ; le 2nd est en cours, 30 s déjà traitées,
+        // 100 s de temps réel depuis le début du lot.
+        let p = batch_progress(60.0, 180.0, 100.0, 30.0);
+        assert_eq!(p.pct, Some(50));            // (60+30)/180
+        assert_eq!(p.elapsed, 100.0);           // jamais remis à zéro entre fichiers
+        // vitesse moyenne 90/100 = 0.9 → reste 90 s de média → 100 s
+        assert!((p.remaining.unwrap() - 100.0).abs() < 0.01);
+        // durée totale inconnue ⇒ barre indéterminée, mais écoulé affiché
+        let p2 = batch_progress(60.0, 0.0, 50.0, 10.0);
+        assert_eq!(p2.pct, None);
+        assert_eq!(p2.remaining, None);
+        assert_eq!(p2.elapsed, 50.0);
     }
 
     #[test]
