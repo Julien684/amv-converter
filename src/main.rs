@@ -18,7 +18,7 @@ use qtrs::{Application, MainWindow, VBoxLayout, HBoxLayout, Widget, Label, PushB
            Slider, ComboBox, LineEdit, ListWidget, ProgressBar, Frame, Timer, FileDialog, ffi};
 use cxx::let_cxx_string;
 
-const VERSION: &str = "0.3.0";
+const VERSION: &str = "0.3.1";
 
 const VIDEO_EXTS: &[&str] = &["mkv","mp4","avi","mov","webm","m4v","wmv","flv","mpg","mpeg","ts","amv","3gp","vob","mk3d"];
 
@@ -376,6 +376,21 @@ fn kill_pid(pid: u32) {
         .status();
 }
 
+/// Demande au noyau de tuer le ffmpeg lancé si l'application disparaît.
+///
+/// Fermer la fenêtre pendant une conversion termine le processus : sans cela
+/// le ffmpeg enfant survivrait à l'interface et continuerait d'encoder dans le
+/// vide. `PR_SET_PDEATHSIG` est posé dans l'enfant juste avant l'`exec`.
+fn die_with_parent(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    extern "C" { fn prctl(option: i32, ...) -> i32; }
+    const PR_SET_PDEATHSIG: i32 = 1;
+    const SIGTERM: i32 = 15;
+    unsafe {
+        let _ = cmd.pre_exec(|| { let _ = prctl(PR_SET_PDEATHSIG, SIGTERM); Ok(()) });
+    }
+}
+
 /// Développe `~` et `~/…` avec le dossier personnel ; le reste est inchangé.
 pub fn expand_tilde(s: &str) -> String {
     let home = match std::env::var_os("HOME") {
@@ -428,6 +443,7 @@ fn run_one(input: &str, out: &str, spec: &JobSpec, audio: Option<u32>,
 
         let mut cmd = std::process::Command::new("ffmpeg");
         cmd.args(&args).stdout(std::process::Stdio::piped());
+        die_with_parent(&mut cmd);
         match logf {
             Some(f) => { cmd.stderr(std::process::Stdio::from(f)); }
             None => { cmd.stderr(std::process::Stdio::null()); }
@@ -461,6 +477,10 @@ fn run_one(input: &str, out: &str, spec: &JobSpec, audio: Option<u32>,
         let good_size = std::fs::metadata(out).map(|m| m.len() > 1024).unwrap_or(false);
 
         if ctx.cancel.load(Ordering::Relaxed) {
+            // Un fichier interrompu ne doit pas rester sous le nom de sortie
+            // habituel : on risquerait de le copier sur le lecteur comme un
+            // fichier terminé.
+            let _ = std::fs::remove_file(out);
             let _ = std::fs::remove_file(&log);
             return (false, note, hi);
         }
@@ -700,6 +720,7 @@ fn main() {
     }
 
     let window = MainWindow::new().window_title("AMV Converter").size(880, 660).build();
+    let win_ptr = window.widget_ptr();
     let central = Widget::new().build();
     let mut root = VBoxLayout::with_parent(&central);
 
@@ -749,9 +770,27 @@ fn main() {
             }
         }
     }).build();
+    // ---- quitter : toujours possible, même pendant une conversion ----
+    // Aucune fenêtre de dialogue bloquante n'est ouverte par l'application
+    // (voir `notify_done`) : ce bouton ferme la fenêtre, ce qui termine
+    // l'application. En cours de conversion, le ffmpeg actif est arrêté d'abord.
+    let btn_quit = PushButton::new("Quitter").parent(&topbar).on_clicked({
+        let running = Arc::clone(&running);
+        let cancel = Arc::clone(&cancel);
+        let pid = Arc::clone(&pid);
+        move || {
+            if *running.lock().unwrap() {
+                cancel.store(true, Ordering::SeqCst);
+                if let Some(p) = *pid.lock().unwrap() { kill_pid(p); }
+            }
+            unsafe { ffi::QWidget_close(win_ptr); }
+        }
+    }).build();
+    btn_quit.set_object_name("btn_quit");
     top_h.add(btn_files);
     top_h.add(btn_folder);
     top_h.add(btn_clear);
+    top_h.add(btn_quit);
     root.add(topbar);
 
     // ---- options (3 lignes) ----
@@ -996,7 +1035,8 @@ fn main() {
                             if !stop.is_null() { ffi::QWidget_setEnabled(stop as *mut ffi::QWidget, false); }
                             if !go.is_null() { ffi::QWidget_setEnabled(go as *mut ffi::QWidget, true); }
                             *running.lock().unwrap() = false;
-                            // Pas de boîte modale depuis la pompe : on la différe.
+                            // Le bilan est déjà dans la barre d'état ; la
+                            // notification du bureau ne bloque jamais l'UI.
                             notify_done(s.clone());
                         }
                     }
@@ -1015,13 +1055,22 @@ fn main() {
     app.exec();
 }
 
-/// Affiche le bilan de fin de conversion hors de la pompe de messages.
+/// Notifie la fin du lot SANS jamais bloquer l'interface.
+///
+/// Auparavant une `QMessageBox` modale était ouverte depuis la pompe à
+/// messages. Sur Wayland elle pouvait perdre sa fenêtre tout en gardant son
+/// `exec()` actif : l'application restait alors vivante, sans fenêtre, et le
+/// bouton de fermeture du gestionnaire de fenêtres devenait sans effet
+/// (application « figée » que seul `kill` pouvait arrêter). On se contente
+/// désormais d'une notification du bureau, sans effet si le service manque.
 fn notify_done(msg: String) {
-    Timer::single_shot(0, move || unsafe {
-        let_cxx_string!(title = "AMV Converter");
-        let_cxx_string!(body = msg.as_str());
-        ffi::QMessageBox_information(std::ptr::null_mut(), &title, &body);
-    });
+    let body = msg.replace('\n', " ");
+    let _ = std::process::Command::new("notify-send")
+        .args(["-a", "AMV Converter", "-i", "amv-converter",
+               "-t", "8000", "AMV Converter", body.as_str()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn choose_accel(text: &str, available: &[HwAccel]) -> HwAccel {

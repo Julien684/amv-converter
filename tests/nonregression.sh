@@ -147,6 +147,40 @@ LAST5=$(echo "$PCTS5" | tail -1)
 [ "$LAST5" = "100" ] && ok "fin de lot à 100 %" || ko "fin de lot à $LAST5 %"
 has "^DONE ok=2 fail=0" <<<"$OUT5" && ok "les 2 fichiers convertis" || ko "bilan du lot incorrect"
 
+echo "== 12. interface réelle sous Xvfb (Convertir tout / Quitter) =="
+# Régression : une boîte de dialogue modale en fin de lot laissait la fenêtre
+# impossible à fermer. On clique vraiment, et on exige UNE seule fenêtre
+# « AMV Converter » (donc aucun dialogue) puis que « Quitter » termine le
+# processus.
+if command -v Xvfb >/dev/null 2>&1 && command -v gcc >/dev/null 2>&1; then
+  gcc -o "$WORK/xdrive" tests/xdrive.c -lX11 /lib/x86_64-linux-gnu/libXtst.so.6 2>"$WORK/gcc.err"
+  if [ -x "$WORK/xdrive" ]; then
+    Xvfb :97 -screen 0 1024x768x24 >/dev/null 2>&1 & XPID=$!
+    sleep 1
+    mkdir -p "$WORK/gui" && cp "$WORK/muet.mp4" "$WORK/gui/"
+    DISPLAY=:97 QT_QPA_PLATFORM=xcb "$BIN" "$WORK/gui/muet.mp4" >"$WORK/gui2.log" 2>&1 & APID=$!
+    sleep 3
+    [ -n "$(DISPLAY=:97 "$WORK/xdrive" find "AMV Converter")" ] && ok "fenêtre affichée" || ko "fenêtre absente"
+    # « Convertir tout » : premier bouton de la barre d'action, en bas.
+    DISPLAY=:97 "$WORK/xdrive" click 65 590
+    for _ in $(seq 1 90); do [ -f "$WORK/gui/muet_amv.amv" ] && break; sleep 1; done
+    sleep 2
+    NW=$(DISPLAY=:97 "$WORK/xdrive" list | grep -c "AMV Converter")
+    [ "$NW" -eq 1 ] && ok "fin de lot sans dialogue bloquant (1 fenêtre)" \
+                    || ko "$NW fenêtres AMV Converter (dialogue modal en fin de lot ?)"
+    # « Quitter » : dernier bouton de la barre du haut (fenêtre de 880 px).
+    DISPLAY=:97 "$WORK/xdrive" click 770 28
+    sleep 2
+    if kill -0 "$APID" 2>/dev/null; then ko "« Quitter » laisse le processus actif"; kill "$APID" 2>/dev/null
+    else ok "« Quitter » termine l'application"; fi
+    kill "$XPID" 2>/dev/null
+  else
+    echo "  [..] gcc/XTest indisponible — test d'interface sauté"
+  fi
+else
+  echo "  [..] Xvfb absent — test d'interface sauté"
+fi
+
 echo
 if [ "$FAILS" -eq 0 ]; then echo "TOUS LES TESTS PASSENT"; exit 0; fi
 echo "$FAILS test(s) en échec"; exit 1

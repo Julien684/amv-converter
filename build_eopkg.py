@@ -29,13 +29,13 @@ SRC_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
 OUT_DIR = Path(sys.argv[2]) if len(sys.argv) > 2 else SRC_DIR
 
 PACKAGE_NAME   = "amv-converter"
-VERSION        = "0.3.0"
-RELEASE        = 5
+VERSION        = "0.3.1"
+RELEASE        = 6
 DIST_RELEASE   = 1
 ARCH           = "x86_64"
 DIST_NAME      = "Solus"
 BUILD_HOST     = "solus-local"
-HOME_PAGE      = "https://github.com/Julien684/amv-converter"
+HOME_PAGE      = "https://depoa.julien68.fr/Linuxon/amv-converter"
 PACKAGER_NAME  = "Julien"
 PACKAGER_EMAIL = "julien_solus@use.startmail.com"
 PART_OF        = "audio.video"
@@ -202,10 +202,17 @@ aspect ratio. Requires ffmpeg and ffprobe in the PATH.""")}</Description>
         <PartOf>{PART_OF}</PartOf>
         <License>GPL-3.0-or-later</License>
 {deps_xml}        <History>
-            <Update release="5">
+            <Update release="6">
                 <Date>{today}</Date>
                 <Version>{VERSION}</Version>
-                <Comment>{PACKAGE_NAME} {VERSION} : repertoire de destination des fichiers convertis (--dest / champ Destination), progression et temps restant sur tout le lot</Comment>
+                <Comment>{PACKAGE_NAME} {VERSION} : fin de lot sans boite de dialogue bloquante (notification du bureau), bouton Quitter et fermeture toujours possible, fichier partiel supprime a l'arret</Comment>
+                <Name>{PACKAGER_NAME}</Name>
+                <Email>{PACKAGER_EMAIL}</Email>
+            </Update>
+            <Update release="5">
+                <Date>{today}</Date>
+                <Version>0.3.0</Version>
+                <Comment>{PACKAGE_NAME} 0.3.0 : repertoire de destination des fichiers convertis (--dest / champ Destination), progression et temps restant sur tout le lot</Comment>
                 <Name>{PACKAGER_NAME}</Name>
                 <Email>{PACKAGER_EMAIL}</Email>
             </Update>

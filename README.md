@@ -16,7 +16,7 @@ sudo eopkg install -y amv-converter
 ### Via le paquet direct
 
 ```bash
-sudo eopkg install -y https://github.com/Julien684/amv-converter/releases/download/v0.3.0/amv-converter-0.3.0-5-1-x86_64.eopkg
+sudo eopkg install -y https://github.com/Julien684/amv-converter/releases/download/v0.3.1/amv-converter-0.3.1-6-1-x86_64.eopkg
 ```
 
 ## Prérequis
@@ -28,7 +28,9 @@ sudo eopkg install -y https://github.com/Julien684/amv-converter/releases/downlo
 
 Lancez `amv-converter` (menu d'applications ou terminal). Ajoutez des fichiers ou un dossier — ou passez-les directement en argument — réglez la qualité, la résolution et l'accélération, choisissez éventuellement un répertoire de destination (champ « Destination » ou bouton « Parcourir… » ; vide = à côté des fichiers sources), puis cliquez « Convertir tout ».
 
-Pendant la conversion, la barre de progression et le temps restant couvrent **tout le lot** (pas seulement le fichier en cours) : le pourcentage ne repart pas de zéro d'un fichier à l'autre. Le bouton « Arrêter » interrompt réellement le ffmpeg en cours.
+Pendant la conversion, la barre de progression et le temps restant couvrent **tout le lot** (pas seulement le fichier en cours) : le pourcentage ne repart pas de zéro d'un fichier à l'autre. Le bouton « Arrêter » interrompt réellement le ffmpeg en cours (le fichier partiel est supprimé) ; le bouton « Quitter » ferme l'application à tout moment, en arrêtant d'abord la conversion en cours.
+
+En fin de lot, le bilan s'affiche dans la barre d'état (« Terminé : 3 réussi(s), 0 échec(s). ») et une notification du bureau le reprend. Aucune fenêtre de dialogue bloquante n'est ouverte : la fenêtre principale reste toujours fermable.
 
 L'audio français est sélectionné automatiquement s'il est présent dans la source. Une vidéo sans piste audio est convertie avec une piste silencieuse (le format AMV exige deux flux).
 
